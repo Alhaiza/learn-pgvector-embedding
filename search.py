@@ -10,10 +10,12 @@ from pathlib import Path
 import psycopg
 import requests
 
+# --- Konfigurasi & Batasan Query ---
 EMBED_DIM = 768
 MAX_QUERY_LENGTH = 500
 
 
+# --- Konfigurasi Environment (.env) ---
 def load_env(env_path: Path | None = None) -> None:
     """Muat file .env sederhana ke os.environ tanpa library tambahan."""
     path = env_path or (Path(__file__).resolve().parent / ".env")
@@ -31,6 +33,7 @@ def load_env(env_path: Path | None = None) -> None:
             os.environ.setdefault(key, value)
 
 
+# --- Pembuatan & Format Vektor Embedding ---
 def get_embedding(text: str, ollama_url: str, model: str) -> list[float]:
     """Ubah teks query menjadi vektor menggunakan model embedding yang sama."""
     if not ollama_url.startswith(("http://", "https://")):
@@ -67,6 +70,7 @@ def format_vector(vector: list[float]) -> str:
     return "[" + ",".join(f"{value:.8f}" for value in vector) + "]"
 
 
+# --- Koneksi Database PostgreSQL ---
 def connect_db() -> psycopg.Connection[tuple[object, ...]]:
     """Buka koneksi PostgreSQL menggunakan variabel dari .env."""
     password = os.getenv("PGPASSWORD")
@@ -83,7 +87,9 @@ def connect_db() -> psycopg.Connection[tuple[object, ...]]:
     )
 
 
+# --- Alur Utama Pencarian Semantik ---
 def main(argv: list[str] | None = None) -> int:
+    # 1. Baca environment dan validasi input query dari argumen CLI
     load_env()
     args = sys.argv[1:] if argv is None else argv
     query = " ".join(args).strip()
@@ -102,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
     model = os.getenv("EMBED_MODEL", "paraphrase-multilingual")
 
+    # 2. Ubah query menjadi vektor lalu urutkan catatan berdasar cosine distance
     try:
         query_vector = format_vector(get_embedding(query, ollama_url, model))
         with connect_db() as conn, conn.cursor() as cur:
@@ -134,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Konfigurasi atau data tidak valid: {exc}", file=sys.stderr)
         return 1
 
+    # 3. Tampilkan hasil pencarian terurut dari skor kemiripan tertinggi
     if not rows:
         print(
             "Tabel 'notes' masih kosong. Jalankan 'python ingest.py' terlebih dahulu."
@@ -158,5 +166,6 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+# --- Entrypoint CLI ---
 if __name__ == "__main__":
     raise SystemExit(main())
