@@ -1,0 +1,17 @@
+# Kredensial & environment lokal
+.env
+.env.*
+!.env.example
+
+# Python virtual environment & cache
+.venv/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Editor & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
