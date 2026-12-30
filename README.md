@@ -2,6 +2,36 @@
 
 Study case tingkat pemula untuk memahami konsep dasar **Text Embedding** dan pencarian semantik menggunakan **PostgreSQL (`pgvector`)** serta model embedding lokal **Ollama** (`paraphrase-multilingual`, 768 dimensi) lewat terminal (CLI).
 
+## 1. Gambaran Bisnis & Alur Kerja (Non-Teknis)
+
+### Masalah yang Diselesaikan
+Pada pencarian konvensional (`Ctrl+F` atau SQL `LIKE '%kata%'`), komputer hanya mencocokkan **huruf yang persis sama**. Akibatnya, ketika pengguna mengetik *"lagi lapar mau cari makanan"*, sistem biasa tidak akan menemukan catatan *"Siang tadi perut keroncongan, jadi mampir ke warung dekat kantor untuk menyantap soto ayam hangat dan es teh manis"*, karena kata *"lapar"* dan *"makanan"* tidak tertulis di sana.
+
+Proyek ini menyelesaikan masalah tersebut dengan **pencarian berbasis makna (*semantic search*)**: kalimat diubah terlebih dahulu menjadi **koordinat makna** berupa 768 angka, sehingga kalimat yang topiknya mirip memiliki posisi yang berdekatan meskipun pilihan katanya berbeda.
+
+### Alur Bisnis End-to-End (2 Fase)
+1. **Fase A (Persiapan Data / Ingestion via `ingest.py`):**
+   Kumpulan catatan teks dikirim satu per satu ke "penerjemah makna" (Ollama) untuk diubah menjadi 768 angka koordinat, lalu teks asli beserta koordinatnya disimpan ke "gudang pencarian" (PostgreSQL).
+2. **Fase B (Pencarian Pengguna / Retrieval via `search.py`):**
+   Pengguna mengetik pertanyaan bebas di terminal. Pertanyaan itu diterjemahkan menjadi 768 angka memakai model yang **sama persis**, lalu PostgreSQL mengukur jarak antara koordinat pertanyaan dengan semua catatan yang tersimpan dan mengurutkannya dari yang paling relevan.
+
+### Diagram Alur Sistem
+
+```mermaid
+flowchart LR
+    DC["docker-compose.yml (Ollama 11434)"] --> OL["Ollama /api/embed (paraphrase-multilingual)"]
+    ENV[".env (Kredensial DB & Ollama)"] --> ING["ingest.py (Fase A: Simpan)"]
+    ENV --> SRC["search.py (Fase B: Cari)"]
+    ING -->|"1. Kirim 25 catatan"| OL
+    OL -->|"2. Vektor 768 angka"| ING
+    ING -->|"3. INSERT teks + vector(768)"| DB["PostgreSQL pgvector (Tabel notes)"]
+    USR["User di Terminal (CLI)"] -->|"4. Query bebas"| SRC
+    SRC -->|"5. Kirim query"| OL
+    OL -->|"6. Vektor query (768)"| SRC
+    SRC -->|"7. SELECT & ORDER BY <=>"| DB
+    DB -->|"8. Hasil terurut paling mirip"| USR
+```
+
 ## Arsitektur Singkat
 
 - **Database:** Memanfaatkan container PostgreSQL `postgres-dev` yang sudah aktif di `127.0.0.1:5432`, dengan database terisolasi khusus bernama `db_learn_embedding`.
@@ -66,11 +96,61 @@ Skrip ini otomatis menjalankan `CREATE EXTENSION IF NOT EXISTS vector;`, membuat
 2. **Tipe Data `vector(768)`:** Ekstensi `pgvector` menyimpan vektor berdimensi tetap di PostgreSQL; dimensinya wajib sama persis dengan output model.
 3. **Cosine Distance (`<=>`) & Similarity (`1 - distance`):** Query diubah menjadi vektor menggunakan **model yang sama**, lalu dibandingkan jaraknya ke setiap baris. Semakin mendekati `1.0` nilai `Similarity` (atau mendekati `0.0` nilai `Distance`), semakin dekat maknanya.
 
-## Bedah Kode & Sintaks (Panduan Pemula Python)
+## Bedah Teknis: File-ke-File, Code-ke-Code, dan Syntax-ke-Syntax
 
-Agar kode di `ingest.py` dan `search.py` tetap ringkas tanpa komentar berlebih di setiap baris, bagian ini merangkum **apa yang ditampung tiap variabel**, **apa yang dikerjakan tiap proses**, dan **arti sintaks Python/SQL** yang dipakai.
+Agar kode di `ingest.py` dan `search.py` tetap ringkas tanpa komentar berlebih di setiap baris, bagian ini membedah proyek secara teknis dari tingkat **antar-file**, **alur eksekusi kode**, **variabel**, hingga **sintaks Python & SQL**.
 
-### 1. Ini Nampung Apa? (Variabel & Struktur Data Utama)
+### A. Hubungan File-ke-File (Bagaimana Semua File Saling Terhubung)
+
+| File / Komponen Sumber | Terhubung Ke | Peran & Alur Data |
+|---|---|---|
+| `docker-compose.yml` | Layanan Ollama (`127.0.0.1:11434`) | Menjalankan container `simple-embedding-ollama` dengan volume persisten `ollama_data` agar endpoint `/api/embed` siap melayani `ingest.py` dan `search.py`. |
+| `.env.example` | `.env` | Template konfigurasi aman untuk Git yang disalin secara lokal menjadi `.env`, lalu diisi kredensial PostgreSQL lokal. |
+| `.env` | `ingest.py` & `search.py` | Dimuat otomatis oleh `load_dotenv()` dan dibaca via `os.getenv(...)` untuk memasok `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `OLLAMA_URL`, dan `EMBED_MODEL`. |
+| `requirements.txt` | `.venv` | Daftar 3 paket Python (`psycopg[binary]`, `python-dotenv`, `requests`) yang dipasang ke virtual environment terisolasi proyek. |
+| `.venv` | `pyrightconfig.json` | `pyrightconfig.json` (`venvPath: "."`, `venv: ".venv"`) mengarahkan BasedPyright/Pyright di editor ke `.venv` agar seluruh import terbaca tanpa error. |
+| `ingest.py` | PostgreSQL (`tabel notes`) | Mengaktifkan ekstensi `vector`, membuat dan mengosongkan tabel `notes`, lalu mengisi 25 teks catatan beserta kolom `embedding vector(768)`. |
+| PostgreSQL (`tabel notes`) | `search.py` | Menyimpan seluruh vektor catatan yang dibaca oleh `search.py` untuk dihitung jaraknya (`<=>`) dan diurutkan berdasarkan kemiripan makna. |
+| `.gitignore` | Git | Mencegah `.env`, `.venv/`, `.ruff_cache/`, dan `__pycache__/` masuk ke riwayat commit agar kredensial lokal tidak bocor. |
+
+### B. Alur Code-ke-Code (Urutan Eksekusi Fungsi di Dalam Kode)
+
+#### 1. Trace Eksekusi `ingest.py` (Menyimpan Catatan)
+```text
+if __name__ == "__main__"
+  -> main()
+     -> load_dotenv()                              # baca .env
+     -> connect_db()                               # buka koneksi PostgreSQL
+     -> SQL: CREATE EXTENSION -> CREATE TABLE -> TRUNCATE
+     -> loop setiap note di NOTES (25 catatan):
+          -> get_embedding(note, ollama_url, model) # POST /api/embed -> validasi 768 float finite
+          -> format_vector(vector)                  # ubah list float jadi '[0.12345678,...]'
+          -> SQL: INSERT INTO notes (content, embedding) VALUES (%s, %s::vector)
+     -> conn.commit()                              # simpan permanen ke database
+```
+
+- **`get_embedding(text, ollama_url, model)`:** memvalidasi awalan `http://`/`https://`, mengirim `POST /api/embed` (`timeout=60`), memeriksa status HTTP (`raise_for_status()`), mengambil `embeddings[0]`, lalu memastikan panjangnya tepat `768` (`EMBED_DIM`) dan semua angka valid (`math.isfinite`).
+- **`format_vector(vector)`:** mengubah daftar 768 angka Python menjadi teks `"[0.12345678,...]"` (8 angka di belakang koma) agar dapat di-cast menjadi tipe `::vector` di PostgreSQL.
+- **`connect_db()`:** memastikan `PGPASSWORD` tersedia di `.env`, lalu membuka koneksi ke PostgreSQL melalui `psycopg.connect(...)`.
+
+#### 2. Trace Eksekusi `search.py` (Mencari Berdasarkan Makna)
+```text
+if __name__ == "__main__"
+  -> main()
+     -> load_dotenv()                              # baca .env
+     -> sys.argv[1:] -> gabung jadi query          # validasi tidak kosong & maks 500 karakter
+     -> get_embedding(query, ollama_url, model)    # ubah query jadi 768 float (model wajib sama)
+     -> format_vector(...)                         # ubah jadi string '[0.12345678,...]'
+     -> connect_db()                               # buka koneksi PostgreSQL
+     -> SQL: SELECT id, content,
+             embedding <=> %s::vector AS cosine_distance,
+             1 - (embedding <=> %s::vector) AS cosine_similarity
+             FROM notes ORDER BY embedding <=> %s::vector ASC
+     -> cur.fetchall()                             # ambil seluruh baris hasil terurut
+     -> loop enumerate(rows, start=1)              # cetak #rank, Similarity, Distance, Note ID, isi
+```
+
+### C. Variabel & Struktur Data (Ini Nampung Apa?)
 
 | Variabel | File | Menampung Apa? |
 |---|---|---|
@@ -86,30 +166,7 @@ Agar kode di `ingest.py` dan `search.py` tetap ringkas tanpa komentar berlebih d
 | `conn`, `cur` | `ingest.py`, `search.py` | `conn` adalah koneksi aktif ke database PostgreSQL; `cur` (*cursor*) adalah objek untuk menjalankan perintah SQL (`CREATE`, `INSERT`, `SELECT`) dan mengambil hasilnya. |
 | `rows`, `row` | `search.py` | `rows` adalah daftar seluruh baris hasil `SELECT`. Tiap `row` berisi 4 kolom berurutan: `row[0]` (`note_id`), `row[1]` (`content`), `row[2]` (`distance`), dan `row[3]` (`similarity`). |
 
-### 2. Ini Proses Apa? (Alur Kerja Tiap Fungsi)
-
-1. **`get_embedding(text, ollama_url, model)` (`ingest.py` & `search.py`):**
-   - Memastikan `ollama_url` diawali `http://` atau `https://`.
-   - Mengirim `text` dan nama `model` ke endpoint Ollama `/api/embed` via HTTP `POST` (batas tunggu `timeout=60` detik).
-   - Mengecek status HTTP (`response.raise_for_status()`), mengubah balasan JSON menjadi dictionary Python (`response.json()`), lalu mengambil vektor pertama `embeddings[0]`.
-   - Memastikan panjangnya tepat `768` (`EMBED_DIM`) dan semua elemen adalah angka desimal valid (`math.isfinite`), lalu mengembalikan `list[float]`.
-2. **`format_vector(vector)` (`ingest.py` & `search.py`):**
-   - Mengubah list 768 angka Python menjadi satu string teks `"[0.12345678,...]"` (8 angka di belakang koma) agar dapat di-cast ke tipe `::vector` oleh PostgreSQL.
-3. **`connect_db()` (`ingest.py` & `search.py`):**
-   - Memastikan `PGPASSWORD` sudah terisi di `.env`, lalu membuka koneksi PostgreSQL memakai `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, dan `PGPASSWORD` melalui `psycopg.connect(...)`.
-4. **`main()` di `ingest.py` (Proses Menyimpan Catatan):**
-   - Memanggil `load_dotenv()` untuk memuat variabel dari file `.env`.
-   - Membuka koneksi database, mengaktifkan ekstensi `pgvector` (`CREATE EXTENSION IF NOT EXISTS vector`), membuat tabel `notes` dengan kolom `embedding vector(768)`, lalu membersihkan isi lama (`TRUNCATE TABLE notes RESTART IDENTITY`) supaya aman dijalankan ulang.
-   - Melakukan loop terhadap 25 catatan di `NOTES`: mengubah tiap kalimat menjadi 768 angka lewat `get_embedding()`, menyimpan teks beserta vektornya via `INSERT INTO notes ... VALUES (%s, %s::vector)`, lalu menampilkan 5 angka pertama sebagai pratinjau.
-   - Menjalankan `conn.commit()` agar seluruh data tersimpan permanen di database.
-5. **`main()` di `search.py` (Proses Mencari Berdasarkan Makna):**
-   - Memanggil `load_dotenv()`, mengambil kata yang diketik di terminal (`sys.argv[1:]`), lalu menggabungkannya menjadi satu string `query`.
-   - Menolak `query` jika kosong atau lebih panjang dari `500` karakter (`MAX_QUERY_LENGTH`).
-   - Mengubah `query` menjadi 768 angka dengan **model yang sama persis** dengan `ingest.py`, lalu memformatnya lewat `format_vector()`.
-   - Menjalankan SQL `SELECT` di PostgreSQL menggunakan operator `<=>` (*cosine distance*) dan rumus `1 - (embedding <=> %s::vector)` (*cosine similarity*), lalu mengurutkan dari jarak terkecil ke terbesar (`ORDER BY embedding <=> %s::vector ASC`).
-   - Mengambil seluruh hasil lewat `cur.fetchall()` dan mencetak daftar peringkat (`#1`, `Similarity`, `Distance`, `Note ID`, dan isi catatan) di terminal.
-
-### 3. Sintaks Apa Ini? (Kamus Sintaks Python & SQL)
+### D. Kamus Sintaks Python & SQL (Syntax-ke-Syntax)
 
 | Sintaks | Penjelasan Sederhana |
 |---|---|
