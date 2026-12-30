@@ -6,7 +6,7 @@ Study case tingkat pemula untuk memahami konsep dasar **Text Embedding** dan pen
 
 - **Database:** Memanfaatkan container PostgreSQL `postgres-dev` yang sudah aktif di `127.0.0.1:5432`, dengan database terisolasi khusus bernama `db_learn_embedding`.
 - **Embedding Model:** Container Ollama lokal (`docker-compose.yml`, port `127.0.0.1:11434`) dengan model `paraphrase-multilingual` (768 dimensi, mendukung Bahasa Indonesia).
-- **Aplikasi CLI:** Dua skrip Python sederhana (`ingest.py` dan `search.py`) yang hanya bergantung pada `psycopg[binary]` dan `requests`—tanpa framework web, ORM, LangChain, atau index lanjutan (HNSW/IVFFlat).
+- **Aplikasi CLI:** Dua skrip Python sederhana (`ingest.py` dan `search.py`) yang hanya bergantung pada `psycopg[binary]`, `python-dotenv`, dan `requests`, tanpa framework web, ORM, LangChain, atau index lanjutan (HNSW/IVFFlat).
 
 ## Struktur File
 
@@ -15,7 +15,7 @@ Study case tingkat pemula untuk memahami konsep dasar **Text Embedding** dan pen
 | `docker-compose.yml` | Menjalankan layanan Ollama lokal pada `127.0.0.1:11434` dengan volume persisten `ollama_data`. |
 | `.env.example` | Template konfigurasi database & Ollama yang aman diunggah ke GitHub. |
 | `.gitignore` | Memastikan `.env`, `.venv/`, dan cache Python tidak ter-commit ke Git. |
-| `requirements.txt` | Daftar dependensi minimal (`psycopg[binary]` dan `requests`). |
+| `requirements.txt` | Daftar dependensi minimal (`psycopg[binary]`, `python-dotenv`, dan `requests`). |
 | `ingest.py` | Mengaktifkan ekstensi `vector`, membuat tabel `notes (vector(768))`, dan menyimpan 5 catatan harian Bahasa Indonesia beserta vektor embedding-nya. |
 | `search.py` | Mengubah query CLI menjadi vektor lalu mengurutkan catatan paling mirip menggunakan *cosine distance* (`<=>`). |
 

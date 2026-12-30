@@ -5,40 +5,23 @@ from __future__ import annotations
 import math
 import os
 import sys
-from pathlib import Path
 
 import psycopg
 import requests
+from dotenv import load_dotenv
 
 # --- Konfigurasi & Batasan Query ---
 EMBED_DIM = 768
 MAX_QUERY_LENGTH = 500
 
 
-# --- Konfigurasi Environment (.env) ---
-def load_env(env_path: Path | None = None) -> None:
-    """Muat file .env sederhana ke os.environ tanpa library tambahan."""
-    path = env_path or (Path(__file__).resolve().parent / ".env")
-    if not path.is_file():
-        return
-
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key:
-            os.environ.setdefault(key, value)
-
-
-# --- Pembuatan & Format Vektor Embedding ---
+# --- Pembuatan & Format Embedding ---
 def get_embedding(text: str, ollama_url: str, model: str) -> list[float]:
     """Ubah teks query menjadi vektor menggunakan model embedding yang sama."""
     if not ollama_url.startswith(("http://", "https://")):
         raise ValueError("OLLAMA_URL harus diawali http:// atau https://")
 
+    # Kirim kalimat pencarian ke Ollama pakai model yang SAMA dengan ingest.py
     endpoint = f"{ollama_url.rstrip('/')}/api/embed"
     response = requests.post(
         endpoint,
@@ -52,6 +35,7 @@ def get_embedding(text: str, ollama_url: str, model: str) -> list[float]:
     if not isinstance(embeddings, list) or not embeddings:
         raise ValueError("Respons Ollama tidak memiliki field 'embeddings' yang valid.")
 
+    # Ambil daftar angka pertama [0] lalu pastikan jumlahnya pas 768 & valid
     vector = embeddings[0]
     if not isinstance(vector, list) or len(vector) != EMBED_DIM:
         actual_len = len(vector) if isinstance(vector, list) else 0
@@ -67,6 +51,7 @@ def get_embedding(text: str, ollama_url: str, model: str) -> list[float]:
 
 def format_vector(vector: list[float]) -> str:
     """Ubah list float menjadi literal vector PostgreSQL, misalnya '[0.1,0.2,...]'."""
+    # Gabungkan 768 angka jadi teks '[0.12345678,...]' untuk dipakai di query SQL
     return "[" + ",".join(f"{value:.8f}" for value in vector) + "]"
 
 
@@ -87,10 +72,10 @@ def connect_db() -> psycopg.Connection[tuple[object, ...]]:
     )
 
 
-# --- Alur Utama Pencarian Semantik ---
+# --- Proses Utama Pencarian Semantik ---
 def main(argv: list[str] | None = None) -> int:
-    # 1. Baca environment dan validasi input query dari argumen CLI
-    load_env()
+    # 1. Muat .env dan gabungkan teks yang diketik di terminal jadi 1 query
+    load_dotenv()
     args = sys.argv[1:] if argv is None else argv
     query = " ".join(args).strip()
 
@@ -108,8 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
     model = os.getenv("EMBED_MODEL", "paraphrase-multilingual")
 
-    # 2. Ubah query menjadi vektor lalu urutkan catatan berdasar cosine distance
     try:
+        # 2. Ubah query jadi 768 angka lalu cari catatan paling mirip di PostgreSQL
         query_vector = format_vector(get_embedding(query, ollama_url, model))
         with connect_db() as conn, conn.cursor() as cur:
             cur.execute(
@@ -117,9 +102,12 @@ def main(argv: list[str] | None = None) -> int:
                     SELECT
                         id,
                         content,
+                        -- <=> = jarak makna (0 sama persis, makin kecil makin mirip)
                         embedding <=> %s::vector AS cosine_distance,
+                        -- Skor kemiripan (1 - jarak): makin dekat 1.0 makin nyambung
                         1 - (embedding <=> %s::vector) AS cosine_similarity
                     FROM notes
+                    -- Urutkan dari jarak paling kecil (paling mirip ditaruh atas)
                     ORDER BY embedding <=> %s::vector ASC;
                     """,
                 (query_vector, query_vector, query_vector),
@@ -141,7 +129,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Konfigurasi atau data tidak valid: {exc}", file=sys.stderr)
         return 1
 
-    # 3. Tampilkan hasil pencarian terurut dari skor kemiripan tertinggi
     if not rows:
         print(
             "Tabel 'notes' masih kosong. Jalankan 'python ingest.py' terlebih dahulu."
@@ -152,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Model: {model}\n")
     print("Hasil Pencarian Semantik (terurut dari paling mirip):")
     print("-" * 72)
+    # 3. Cetak semua hasil dari skor kemiripan tertinggi ke terendah
     for rank, row in enumerate(rows, start=1):
         note_id = int(row[0])  # type: ignore[arg-type]
         content = str(row[1])
@@ -166,6 +154,5 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-# --- Entrypoint CLI ---
 if __name__ == "__main__":
     raise SystemExit(main())
